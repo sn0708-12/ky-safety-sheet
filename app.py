@@ -1,0 +1,197 @@
+import io
+import os
+from typing import Literal
+import openpyxl
+import streamlit as st
+from pydantic import BaseModel, Field
+from google import genai
+from google.genai import types
+
+TEMPLATE_PATH = "作業安全確認書 AI化用原紙.xlsx"
+MODEL_NAME = "gemini-3.5-flash-lite"
+
+HazardCode = Literal[
+    "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧",
+    "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯",
+    "⑰", "⑱", "⑲", "⑳", "㉑", "㉒", "㉓", "㉔",
+    "㉕", "㉖", "㉗", "㉘", "㉙", "㉚", "㉛", "㉜",
+]
+
+RiskCode = Literal[
+    "A", "B", "C", "D", "E", "F", "G", "H",
+    "I", "J", "K", "L", "M", "N", "O", "P",
+    "Q", "R", "S", "T", "U",
+]
+
+HAZARD_LABELS: dict[HazardCode, str] = {
+    "①": "①火気・可燃物", "②": "②高所（脚立含）", "③": "③回転物", "④": "④電気",
+    "⑤": "⑤高温・高湿", "⑥": "⑥刃物", "⑦": "⑦重量物（20kg以上）", "⑧": "⑧薬品・薬液",
+    "⑨": "⑨酸欠", "⑩": "⑩油圧", "⑪": "⑪暗所", "⑫": "⑫突起物",
+    "⑬": "⑬開口", "⑭": "⑭天候（地震含）", "⑮": "⑮一人作業", "⑯": "⑯上下作業",
+    "⑰": "⑰残圧", "⑱": "⑱液体（水・油）", "⑲": "⑲害虫", "⑳": "⑳アスベスト・粉塵",
+    "㉑": "㉑５S不足", "㉒": "㉒狭所", "㉓": "㉓第３者", "㉔": "㉔重機",
+    "㉕": "㉕確認不足", "㉖": "㉖横着・思い込み", "㉗": "㉗消火設備", "㉘": "㉘製品",
+    "㉙": "㉙運搬・通行", "㉚": "㉚壁・床", "㉛": "㉛天候・天災", "㉜": "㉜その他",
+}
+
+RISK_LABELS: dict[RiskCode, str] = {
+    "A": "A.転落・転倒（人）", "B": "B.倒壊・転倒（物）", "C": "C.墜落・落下・飛来",
+    "D": "D.感電", "E": "E.火傷（薬傷含）", "F": "F.切創・切断",
+    "G": "G.挟まれ・巻込まれ", "H": "H.死亡", "I": "I.重症（骨折・失明等）",
+    "J": "J.火災・爆発", "K": "K.交通事故・車両接触", "L": "L.騒音・振動",
+    "M": "M.熱中症・体調不良", "N": "N.健康被害（腰痛等）", "O": "O.破損・故障・生産阻害",
+    "P": "P.法令違反", "Q": "Q.品質阻害", "R": "R.接触",
+    "S": "S.汚損・破損", "T": "T.賠償", "U": "U.その他",
+}
+
+HAZARD_CELLS: dict[HazardCode, str] = {
+    "①": "C8", "②": "E8", "③": "G8", "④": "I8", "⑤": "K8", "⑥": "M8", "⑦": "O8", "⑧": "Q8",
+    "⑨": "C9", "⑩": "E9", "⑪": "G9", "⑫": "I9", "⑬": "K9", "⑭": "M9", "⑮": "O9", "⑯": "Q9",
+    "⑰": "C10", "⑱": "E10", "⑲": "G10", "⑳": "I10", "㉑": "K10", "㉒": "M10", "㉓": "O10", "㉔": "Q10",
+    "㉕": "C11", "㉖": "E11", "㉗": "G11", "㉘": "I11", "㉙": "K11", "㉚": "M11", "㉛": "O11", "㉜": "Q11",
+}
+
+RISK_CELLS: dict[RiskCode, str] = {
+    "A": "C12", "B": "E12", "C": "G12", "D": "I12", "E": "K12", "F": "M12", "G": "O12", "H": "Q12",
+    "I": "C13", "J": "E13", "K": "G13", "L": "I13", "M": "K13", "N": "M13", "O": "O13", "P": "Q13",
+    "Q": "C14", "R": "E14", "S": "G14", "T": "I14", "U": "K14",
+}
+
+class KytItem(BaseModel):
+    thought_process: str = Field(description="工程の危険源とリスク選定の根拠")
+    work_step_and_crew: str = Field(description="工事概要から抽出した作業手順・作業内容・共同作業者（操作スイッチ等も明記）")
+    hazards: list[HazardCode] = Field(min_length=1, description="①〜㉜から該当する危険源（複数可）")
+    risks: list[RiskCode] = Field(min_length=1, description="A〜Uから該当するリスク（複数可）")
+    countermeasure_short: str = Field(description="リスクに対する対策・対応を一言で（例：無電圧確認とLOTO徹底）")
+
+class KySheetOutput(BaseModel):
+    kyt_items: list[KytItem] = Field(min_length=1, max_length=10, description="作業前KYTを網羅した工程一覧（最大10行）")
+    daily_goal: str = Field(description="kyt_items全体を網羅して導出した本日の行動目標・安全宣言")
+
+SYSTEM_INSTRUCTION = """
+あなたは電気制御・産業設備工事の安全管理AIです。
+入力された工事名称・作業内容・共同作業者から作業前KYT（最大10行）を網羅的に作成してください。
+制約:
+1. 各行の work_step_and_crew には工事概要から抽出した作業手順・作業内容・共同作業者を含めること。
+2. hazards は ①〜㉜ の中から作業内容に合うものを複数選択すること。
+3. risks は A〜U の中から作業内容に合うものを複数選択すること。
+4. countermeasure_short はそのリスクに対する対策・対応を「一言で」（短く端的に）記述すること。
+5. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した「本日の行動目標・安全宣言」とすること。
+"""
+
+def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
+    api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
+    client = genai.Client(api_key=api_key)
+    prompt = f"工事名称: {work_name}\n工事概要・作業内容・共同作業者:\n{work_detail}"
+    resp = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=KySheetOutput,
+            temperature=0.2,
+        ),
+    )
+    return KySheetOutput.model_validate_json(resp.text)
+
+def render_excel(
+    work_name: str,
+    work_date: str,
+    work_time_range: str,
+    output: KySheetOutput,
+) -> bytes:
+    wb = openpyxl.load_workbook(TEMPLATE_PATH)
+    ws = wb.active
+
+    # 作成者指定項目
+    ws["C4"].value = work_name
+    ws["B5"].value = work_date
+    ws["G5"].value = work_time_range
+
+    # 作業前KYT（22〜31行目：開始・終了時間は空欄のまま）
+    used_hazards: set[HazardCode] = set()
+    used_risks: set[RiskCode] = set()
+
+    for idx, item in enumerate(output.kyt_items[:10]):
+        r = 22 + idx
+        ws[f"A{r}"].value = None
+        ws[f"B{r}"].value = None
+        ws[f"C{r}"].value = item.work_step_and_crew
+        ws[f"J{r}"].value = "、".join(HAZARD_LABELS[h] for h in item.hazards)
+        ws[f"L{r}"].value = "、".join(RISK_LABELS[k] for k in item.risks)
+        ws[f"N{r}"].value = item.countermeasure_short
+        used_hazards.update(item.hazards)
+        used_risks.update(item.risks)
+
+    # 上部チェックボックス反映
+    for h in used_hazards:
+        cell = ws[HAZARD_CELLS[h]]
+        if isinstance(cell.value, str):
+            cell.value = cell.value.replace("□", "☑", 1)
+
+    for k in used_risks:
+        cell = ws[RISK_CELLS[k]]
+        if isinstance(cell.value, str):
+            cell.value = cell.value.replace("□", "☑", 1)
+
+    # 本日の行動目標（KYT全体を網羅して作成）
+    ws["D18"].value = output.daily_goal
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+st.set_page_config(page_title="作業安全確認書（KY）作成AI", layout="wide")
+st.title("作業安全確認書（KY）作成AI")
+
+col1, col2, col3 = st.columns([2, 1.2, 1.2])
+with col1:
+    work_name = st.text_input("工事名称（必須）", placeholder="例：制御盤改造および安全柵アンカー固定工事")
+with col2:
+    work_date = st.text_input("作業日時（必須）", placeholder="例：2026年12月22日（火）")
+with col3:
+    work_time_range = st.text_input("作業時間（必須）", placeholder="例：08:30 ～ 17:00")
+
+work_detail = st.text_area(
+    "工事概要・作業内容・共同作業者",
+    placeholder="例：A・Bの2名で三相200V主幹遮断器OFF・LOTO後、端子台増設と40×40アルミフレーム安全柵（M12アンカー打設）を実施。",
+    height=130,
+)
+
+if st.button("KY作成・Excel出力", type="primary"):
+    if not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
+        st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
+    else:
+        result = generate_ky_sheet(work_name.strip(), work_detail.strip())
+
+        st.subheader("本日の行動目標（KYT網羅）")
+        st.info(result.daily_goal)
+
+        st.subheader("作業前KYT（開始・終了時間は非出力）")
+        st.dataframe(
+            [
+                {
+                    "作業手順・作業内容・共同作業者": item.work_step_and_crew,
+                    "危険源": "、".join(HAZARD_LABELS[h] for h in item.hazards),
+                    "リスク": "、".join(RISK_LABELS[k] for k in item.risks),
+                    "リスク対策・対応": item.countermeasure_short,
+                }
+                for item in result.kyt_items
+            ],
+            use_container_width=True,
+        )
+
+        xlsx_bytes = render_excel(
+            work_name=work_name.strip(),
+            work_date=work_date.strip(),
+            work_time_range=work_time_range.strip(),
+            output=result,
+        )
+        st.download_button(
+            label="作業安全確認書（.xlsx）をダウンロード",
+            data=xlsx_bytes,
+            file_name=f"作業安全確認書_{work_name.strip()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
