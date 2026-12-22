@@ -59,26 +59,40 @@ RISK_CELLS: dict[RiskCode, str] = {
     "Q": "C14", "R": "E14", "S": "G14", "T": "I14", "U": "K14",
 }
 
+HAZARD_TABLE_TEXT = "\n".join(f"- {k}: {v}" for k, v in HAZARD_LABELS.items())
+RISK_TABLE_TEXT = "\n".join(f"- {k}: {v}" for k, v in RISK_LABELS.items())
+
 class KytItem(BaseModel):
-    thought_process: str = Field(description="工程の危険源とリスク選定の根拠")
+    thought_process: str = Field(description="工程の危険源とリスク選定の根拠（該当コードの定義と照合）")
     work_step_and_crew: str = Field(description="作業手順・作業内容（入力にある操作スイッチ・担当者のみ記載し、作業員A/B等の架空名は禁止）")
-    hazards: list[HazardCode] = Field(min_length=1, description="①〜㉜から該当する危険源（複数可）")
-    risks: list[RiskCode] = Field(min_length=1, description="A〜Uから該当するリスク（複数可）")
-    countermeasure_short: str = Field(description="リスクに対する対策・対応を一言で（例：無電圧確認とLOTO徹底）")
+    hazards: list[HazardCode] = Field(min_length=1, description="工程に実際に該当する危険源コードのみ")
+    risks: list[RiskCode] = Field(min_length=1, description="工程に実際に該当するリスクコードのみ")
+    countermeasure_short: str = Field(description="リスクに対する対策・対応を一言で")
 
 class KySheetOutput(BaseModel):
     kyt_items: list[KytItem] = Field(min_length=1, max_length=10, description="作業前KYTを網羅した工程一覧（最大10行）")
     daily_goal: str = Field(description="kyt_items全体を網羅して導出した本日の行動目標・安全宣言")
 
-SYSTEM_INSTRUCTION = """
+SYSTEM_INSTRUCTION = f"""
 あなたは電気制御・産業設備工事の安全管理AIです。
-入力された工事名称・作業内容から作業前KYT（最大10行）を網羅的に作成してください。
-制約:
-1. 各行の work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力に明記されていない「作業員A」「作業員B」「電気主任」などの仮名・役割は絶対に追加しないこと。
-2. hazards は ①〜㉜ の中から作業内容に合うものを複数選択すること。
-3. risks は A〜U の中から作業内容に合うものを複数選択すること。
-4. countermeasure_short はそのリスクに対する対策・対応を「一言で」（短く端的に）記述すること。
-5. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した「本日の行動目標・安全宣言」とすること。
+入力された工事名称・作業内容から作業前KYT（最大10行）を厳密に作成してください。
+
+【危険源コード定義（必ずこの対応表に従うこと）】
+{HAZARD_TABLE_TEXT}
+
+【リスクコード定義（必ずこの対応表に従うこと）】
+{RISK_TABLE_TEXT}
+
+厳格な制約:
+1. 工程に存在しない危険源・リスクは絶対に選ばないこと。
+   - 脚立・高所作業があるなら ② を優先し、火気・可燃物の記載がないのに ① を選ばないこと。
+   - 薬品・薬液の記載がないのに ⑧ を選ばないこと。
+   - 油圧装置の記載がないのに ⑩ を選ばないこと。
+   - 電動工具・ドリル・カッター等の刃物/回転部がある場合は ⑥ や ③ を検討し、無関係なコードは外すこと。
+   - 配線・通電・照明結線がある場合は ④ と D を検討すること。
+2. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
+3. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
+4. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
 """
 
 def normalize_time_range(raw: str) -> str:
@@ -129,7 +143,7 @@ def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
             system_instruction=SYSTEM_INSTRUCTION,
             response_mime_type="application/json",
             response_schema=KySheetOutput,
-            temperature=0.2,
+            temperature=0.0,
         ),
     )
     return KySheetOutput.model_validate_json(resp.text)
