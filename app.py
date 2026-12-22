@@ -86,6 +86,15 @@ def normalize_time_range(raw: str) -> str:
     text = re.sub(r"\s*[~〜～\-－—]+\s*", " ～ ", text)
     return text
 
+def resolve_merged_cell(ws, coord: str):
+    cell = ws[coord]
+    if not isinstance(cell, openpyxl.cell.cell.MergedCell):
+        return cell
+    for rng in ws.merged_cells.ranges:
+        if coord in rng:
+            return ws.cell(row=rng.min_row, column=rng.min_col)
+    return cell
+
 def require_password() -> None:
     expected = os.environ.get("APP_PASSWORD") or st.secrets.get("APP_PASSWORD", "")
     if not expected:
@@ -135,35 +144,35 @@ def render_excel(
     wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
     ws = wb.active
 
-    ws["C4"].value = work_name
-    ws["B5"].value = work_date.strip()
-    ws["G5"].value = normalize_time_range(work_time_range)
+    resolve_merged_cell(ws, "C4").value = work_name
+    resolve_merged_cell(ws, "B5").value = work_date.strip()
+    resolve_merged_cell(ws, "G5").value = normalize_time_range(work_time_range)
 
     used_hazards: set[HazardCode] = set()
     used_risks: set[RiskCode] = set()
 
     for idx, item in enumerate(output.kyt_items[:10]):
         r = 22 + idx
-        ws[f"A{r}"].value = None
-        ws[f"B{r}"].value = None
-        ws[f"C{r}"].value = item.work_step_and_crew
-        ws[f"J{r}"].value = "、".join(HAZARD_LABELS[h] for h in item.hazards)
-        ws[f"L{r}"].value = "、".join(RISK_LABELS[k] for k in item.risks)
-        ws[f"N{r}"].value = item.countermeasure_short
+        resolve_merged_cell(ws, f"A{r}").value = None
+        resolve_merged_cell(ws, f"B{r}").value = None
+        resolve_merged_cell(ws, f"C{r}").value = item.work_step_and_crew
+        resolve_merged_cell(ws, f"J{r}").value = "、".join(HAZARD_LABELS[h] for h in item.hazards)
+        resolve_merged_cell(ws, f"L{r}").value = "、".join(RISK_LABELS[k] for k in item.risks)
+        resolve_merged_cell(ws, f"N{r}").value = item.countermeasure_short
         used_hazards.update(item.hazards)
         used_risks.update(item.risks)
 
     for h in used_hazards:
-        cell = ws[HAZARD_CELLS[h]]
+        cell = resolve_merged_cell(ws, HAZARD_CELLS[h])
         if isinstance(cell.value, str):
             cell.value = cell.value.replace("□", "☑", 1)
 
     for k in used_risks:
-        cell = ws[RISK_CELLS[k]]
+        cell = resolve_merged_cell(ws, RISK_CELLS[k])
         if isinstance(cell.value, str):
             cell.value = cell.value.replace("□", "☑", 1)
 
-    ws["D18"].value = output.daily_goal
+    resolve_merged_cell(ws, "D18").value = output.daily_goal
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -217,7 +226,7 @@ if st.button("KY作成・Excel出力", type="primary"):
                 }
                 for item in result.kyt_items
             ],
-            use_container_width=True,
+            width="stretch",
         )
 
         xlsx_bytes = render_excel(
