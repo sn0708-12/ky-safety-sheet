@@ -1,3 +1,4 @@
+import hmac
 import io
 import os
 import re
@@ -85,6 +86,29 @@ def normalize_time_range(raw: str) -> str:
     text = re.sub(r"\s*[~〜～\-－—]+\s*", " ～ ", text)
     return text
 
+def require_password() -> None:
+    expected = os.environ.get("APP_PASSWORD") or st.secrets.get("APP_PASSWORD", "")
+    if not expected:
+        st.error("APP_PASSWORD が Secrets に設定されていません。管理者に確認してください。")
+        st.stop()
+
+    if st.session_state.get("authenticated"):
+        return
+
+    st.subheader("ログイン")
+    with st.form("login_form"):
+        pw = st.text_input("パスワード", type="password")
+        submitted = st.form_submit_button("認証", type="primary")
+
+    if submitted:
+        if hmac.compare_digest(pw, expected):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        else:
+            st.error("パスワードが一致しません。")
+
+    st.stop()
+
 def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
     api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
     client = genai.Client(api_key=api_key)
@@ -149,6 +173,12 @@ def render_excel(
 st.set_page_config(page_title="作業安全確認書（KY）作成AI", layout="wide")
 st.title("作業安全確認書（KY）作成AI")
 
+require_password()
+
+if st.button("ログアウト"):
+    st.session_state["authenticated"] = False
+    st.rerun()
+
 template_file = st.file_uploader("原紙Excel（.xlsx）をアップロード", type=["xlsx"])
 
 col1, col2, col3 = st.columns([2, 1.2, 1.2])
@@ -168,38 +198,4 @@ work_detail = st.text_area(
 if st.button("KY作成・Excel出力", type="primary"):
     if template_file is None:
         st.error("原紙Excel（.xlsx）をアップロードしてください。")
-    elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
-        st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
-    else:
-        result = generate_ky_sheet(work_name.strip(), work_detail.strip())
-
-        st.subheader("本日の行動目標（KYT網羅）")
-        st.info(result.daily_goal)
-
-        st.subheader("作業前KYT（開始・終了時間は非出力）")
-        st.dataframe(
-            [
-                {
-                    "作業手順・作業内容・共同作業者": item.work_step_and_crew,
-                    "危険源": "、".join(HAZARD_LABELS[h] for h in item.hazards),
-                    "リスク": "、".join(RISK_LABELS[k] for k in item.risks),
-                    "リスク対策・対応": item.countermeasure_short,
-                }
-                for item in result.kyt_items
-            ],
-            use_container_width=True,
-        )
-
-        xlsx_bytes = render_excel(
-            template_bytes=template_file.getvalue(),
-            work_name=work_name.strip(),
-            work_date=work_date.strip(),
-            work_time_range=work_time_range.strip(),
-            output=result,
-        )
-        st.download_button(
-            label="作業安全確認書（.xlsx）をダウンロード",
-            data=xlsx_bytes,
-            file_name=f"作業安全確認書_{work_name.strip()}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+    elif not (work_name
