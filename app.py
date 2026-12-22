@@ -79,7 +79,7 @@ class KySheetOutput(BaseModel):
 
 SYSTEM_INSTRUCTION = f"""
 あなたは電気制御・産業設備工事の安全管理AIです。
-入力された工事名称・作業内容から作業前KYT（最大10行）を厳密に作成してください。
+入力された工事名称・作業内容から作業前KYT（最大10行）を網羅的かつ厳密に作成してください。
 
 【危険源コード定義（必ずこの対応表に従うこと）】
 {HAZARD_TABLE_TEXT}
@@ -88,21 +88,22 @@ SYSTEM_INSTRUCTION = f"""
 {RISK_TABLE_TEXT}
 
 厳格な制約:
-1. 工程に存在しない危険源・リスクは絶対に選ばないこと。
+1. 入力に含まれる作業要素（準備・設置、穴あけ・ドリル・切断・固定、配線・結線、通電・確認など）を省略せず、可能な限り独立した工程として分解すること（通常3〜6行程度）。
+2. 工程に存在しない危険源・リスクは絶対に選ばないこと。
    - 脚立・高所作業があるなら ② を優先し、火気・可燃物の記載がないのに ① を選ばないこと。
    - 薬品・薬液の記載がないのに ⑧ を選ばないこと。
    - 油圧装置の記載がないのに ⑩ を選ばないこと。
    - 電動工具・ドリル・カッター等の刃物/回転部がある場合は ⑥ や ③ を検討し、無関係なコードは外すこと。
    - 配線・通電・照明結線がある場合は ④ と D を検討すること。
-2. リスク O（破損・故障・生産阻害）は「設備・機器・既設配線・ラインに対する破損や故障、誤操作・誤配線による停止・生産阻害」を意味する。
+3. リスク O（破損・故障・生産阻害）は「設備・機器・既設配線・ラインに対する破損や故障、誤操作・誤配線による停止・生産阻害」を意味する。
    - 誤遮断・誤配線・短絡・既設ライン干渉など、設備影響が想定される工程で O を選ぶこと。
    - 人的ケガだけの文脈で安易に O を付けないこと。
-3. リスク H（死亡）は極めて危険な作業のみに限定すること。
+4. リスク H（死亡）は極めて危険な作業のみに限定すること。
    - 高圧/特高の活電作業、2m超の墜落・転落、酸欠・有毒ガス、爆発、重機・吊り荷との接触など、致命傷が現実的に想定される場合のみ選ぶこと。
    - 通常の低圧照明工事・脚立作業・配線作業では原則選ばず、必要なら I（重症）や D（感電）、A/C を使うこと。
-4. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
-5. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
-6. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
+5. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
+6. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
+7. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
 """
 
 def normalize_time_range(raw: str) -> str:
@@ -189,13 +190,16 @@ def render_excel(
     resolve_merged_cell(ws, "B5").value = work_date.strip()
     resolve_merged_cell(ws, "G5").value = normalize_time_range(work_time_range)
 
+    for idx in range(10):
+        r = 22 + idx
+        for col in ("A", "B", "C", "J", "L", "N"):
+            resolve_merged_cell(ws, f"{col}{r}").value = None
+
     used_hazards: set[HazardCode] = set()
     used_risks: set[RiskCode] = set()
 
     for idx, item in enumerate(output.kyt_items[:10]):
         r = 22 + idx
-        resolve_merged_cell(ws, f"A{r}").value = None
-        resolve_merged_cell(ws, f"B{r}").value = None
         resolve_merged_cell(ws, f"C{r}").value = item.work_step_and_crew
         resolve_merged_cell(ws, f"J{r}").value = "、".join(item.hazards)
         resolve_merged_cell(ws, f"L{r}").value = "、".join(item.risks)
