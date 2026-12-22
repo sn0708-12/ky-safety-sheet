@@ -1,5 +1,7 @@
 import io
 import os
+import re
+import unicodedata
 from typing import Literal
 import openpyxl
 import streamlit as st
@@ -78,6 +80,11 @@ SYSTEM_INSTRUCTION = """
 5. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した「本日の行動目標・安全宣言」とすること。
 """
 
+def normalize_time_range(raw: str) -> str:
+    text = unicodedata.normalize("NFKC", raw.strip())
+    text = re.sub(r"\s*[~〜～\-－—]+\s*", " ～ ", text)
+    return text
+
 def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
     api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
     client = genai.Client(api_key=api_key)
@@ -105,8 +112,8 @@ def render_excel(
     ws = wb.active
 
     ws["C4"].value = work_name
-    ws["B5"].value = work_date
-    ws["G5"].value = work_time_range
+    ws["B5"].value = work_date.strip()
+    ws["G5"].value = normalize_time_range(work_time_range)
 
     used_hazards: set[HazardCode] = set()
     used_risks: set[RiskCode] = set()
