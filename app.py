@@ -74,6 +74,10 @@ ASSET_DAMAGE_O_PATTERN = re.compile(
     r"(溶接|溶断|切削|追加工|穴あけ.*(筐体|盤|架台|配管)|母線|主幹|PLC|I/O|インターロック|系統切替|切替試験|トリップ|停止影響)"
 )
 
+HEAVY_LOAD_7_PATTERN = re.compile(
+    r"(20\s*kg|25\s*kg|30\s*kg|重量物|大型照明|大型投光器|高天井照明)"
+)
+
 class KytItem(BaseModel):
     thought_process: str = Field(description="工程の危険源とリスク選定の根拠（該当コードの定義と照合）")
     work_step_and_crew: str = Field(description="作業手順・作業内容（入力にある操作スイッチ・担当者のみ記載し、作業員A/B等の架空名は禁止）")
@@ -104,6 +108,7 @@ SYSTEM_INSTRUCTION = f"""
    - 脚立・高所作業があるなら ② を優先し、火気・可燃物の記載がないのに ① を選ばないこと。
    - 薬品・薬液の記載がないのに ⑧ を選ばないこと。
    - 油圧装置の記載がないのに ⑩ を選ばないこと。
+   - 20kg以上の明記や大型・重量物記載がないのに ⑦ を選ばないこと（通常のLED照明器具の取付け・固定では原則選ばない）。
    - 電動工具・ドリル・カッター等の刃物/回転部がある場合は ③ や ⑥ を検討し、無関係なコードは外すこと。
    - 配線・結線・ブレーカ投入・復電・照明結線がある場合は ④ と D（感電）を優先して選ぶこと。
 3. リスク O（破損・故障・生産阻害）は「既存設備・既設配線・稼働中ラインに直接加工・割り込み・切替を行い、故障や停止させる恐れがあるとき」のみ選ぶこと。
@@ -159,6 +164,7 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
     allow_fatal = bool(FATAL_CONTEXT_PATTERN.search(combined_text))
     allow_severe_i = bool(SEVERE_INJURY_I_PATTERN.search(combined_text))
     allow_asset_o = bool(ASSET_DAMAGE_O_PATTERN.search(combined_text))
+    allow_heavy_7 = bool(HEAVY_LOAD_7_PATTERN.search(combined_text))
 
     sanitized_items: list[KytItem] = []
     for item in output.kyt_items:
@@ -166,6 +172,16 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
         step_has_fatal = allow_fatal or bool(FATAL_CONTEXT_PATTERN.search(step_text))
         step_has_severe_i = allow_severe_i or bool(SEVERE_INJURY_I_PATTERN.search(step_text))
         step_has_asset_o = allow_asset_o or bool(ASSET_DAMAGE_O_PATTERN.search(step_text))
+        step_has_heavy_7 = allow_heavy_7 or bool(HEAVY_LOAD_7_PATTERN.search(step_text))
+
+        filtered_hazards = [
+            h for h in item.hazards
+            if (h != "⑦" or step_has_heavy_7)
+        ]
+        if not filtered_hazards:
+            fallback_hazards: list[HazardCode] = ["②", "④", "③", "⑥", "㉕"]
+            picked_h = [h for h in fallback_hazards if h in item.hazards]
+            filtered_hazards = picked_h[:1] if picked_h else ["㉜"]
 
         filtered_risks = [
             k for k in item.risks
@@ -177,7 +193,10 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
             fallback_candidates: list[RiskCode] = ["D", "A", "C", "F", "G", "S"]
             picked = [k for k in fallback_candidates if k in item.risks]
             filtered_risks = picked[:1] if picked else ["U"]
-        sanitized_items.append(item.model_copy(update={"risks": filtered_risks}))
+
+        sanitized_items.append(
+            item.model_copy(update={"hazards": filtered_hazards, "risks": filtered_risks})
+        )
 
     return output.model_copy(update={"kyt_items": sanitized_items})
 
