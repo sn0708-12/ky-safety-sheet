@@ -78,6 +78,10 @@ HEAVY_LOAD_7_PATTERN = re.compile(
     r"(20\s*kg|25\s*kg|30\s*kg|重量物|大型照明|大型投光器|高天井照明)"
 )
 
+CONTACT_R_PATTERN = re.compile(
+    r"(車両|フォークリフト|重機|台車|搬送車|通行|第三者|第３者|接触|干渉)"
+)
+
 class KytItem(BaseModel):
     thought_process: str = Field(description="工程の危険源とリスク選定の根拠（該当コードの定義と照合）")
     work_step_and_crew: str = Field(description="作業手順・作業内容（入力にある操作スイッチ・担当者のみ記載し、作業員A/B等の架空名は禁止）")
@@ -117,9 +121,10 @@ SYSTEM_INSTRUCTION = f"""
    - 通常の低圧照明工事・脚立作業・配線結線では原則選ばず、A/C、F/G、D などを使うこと。
 5. リスク H（死亡）は極めて危険な作業のみに限定すること。
    - 高圧/特高の活電作業、2m超の墜落・転落、酸欠・有毒ガス、爆発、重機・吊り荷との接触など、致命傷が現実的に想定される場合のみ選ぶこと。
-6. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
-7. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
-8. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
+6. リスク R（接触）は車両・フォークリフト・重機・台車・通行者などとの接触が想定される場面に限定し、ケレン掛けや面取り等の仕上げ作業では原則選ばないこと（車両接触なら K も検討）。
+7. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
+8. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
+9. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
 """
 
 def normalize_time_range(raw: str) -> str:
@@ -165,6 +170,7 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
     allow_severe_i = bool(SEVERE_INJURY_I_PATTERN.search(combined_text))
     allow_asset_o = bool(ASSET_DAMAGE_O_PATTERN.search(combined_text))
     allow_heavy_7 = bool(HEAVY_LOAD_7_PATTERN.search(combined_text))
+    allow_contact_r = bool(CONTACT_R_PATTERN.search(combined_text))
 
     sanitized_items: list[KytItem] = []
     for item in output.kyt_items:
@@ -173,6 +179,7 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
         step_has_severe_i = allow_severe_i or bool(SEVERE_INJURY_I_PATTERN.search(step_text))
         step_has_asset_o = allow_asset_o or bool(ASSET_DAMAGE_O_PATTERN.search(step_text))
         step_has_heavy_7 = allow_heavy_7 or bool(HEAVY_LOAD_7_PATTERN.search(step_text))
+        step_has_contact_r = allow_contact_r or bool(CONTACT_R_PATTERN.search(step_text))
 
         filtered_hazards = [
             h for h in item.hazards
@@ -188,6 +195,7 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
             if (k != "H" or step_has_fatal)
             and (k != "I" or step_has_severe_i)
             and (k != "O" or step_has_asset_o)
+            and (k != "R" or step_has_contact_r)
         ]
         if not filtered_risks:
             fallback_candidates: list[RiskCode] = ["D", "A", "C", "F", "G", "S"]
