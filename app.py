@@ -198,4 +198,4 @@ work_detail = st.text_area(
 if st.button("KY作成・Excel出力", type="primary"):
     if template_file is None:
         st.error("原紙Excel（.xlsx）をアップロードしてください。")
-    elif not (work_name
+elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
