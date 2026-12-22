@@ -7,7 +7,6 @@ from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
 
-TEMPLATE_PATH = "作業安全確認書 AI化用原紙.xlsx"
 MODEL_NAME = "gemini-3.5-flash-lite"
 
 HazardCode = Literal[
@@ -96,20 +95,19 @@ def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
     return KySheetOutput.model_validate_json(resp.text)
 
 def render_excel(
+    template_bytes: bytes,
     work_name: str,
     work_date: str,
     work_time_range: str,
     output: KySheetOutput,
 ) -> bytes:
-    wb = openpyxl.load_workbook(TEMPLATE_PATH)
+    wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
     ws = wb.active
 
-    # 作成者指定項目
     ws["C4"].value = work_name
     ws["B5"].value = work_date
     ws["G5"].value = work_time_range
 
-    # 作業前KYT（22〜31行目：開始・終了時間は空欄のまま）
     used_hazards: set[HazardCode] = set()
     used_risks: set[RiskCode] = set()
 
@@ -124,7 +122,6 @@ def render_excel(
         used_hazards.update(item.hazards)
         used_risks.update(item.risks)
 
-    # 上部チェックボックス反映
     for h in used_hazards:
         cell = ws[HAZARD_CELLS[h]]
         if isinstance(cell.value, str):
@@ -135,7 +132,6 @@ def render_excel(
         if isinstance(cell.value, str):
             cell.value = cell.value.replace("□", "☑", 1)
 
-    # 本日の行動目標（KYT全体を網羅して作成）
     ws["D18"].value = output.daily_goal
 
     buf = io.BytesIO()
@@ -145,6 +141,8 @@ def render_excel(
 
 st.set_page_config(page_title="作業安全確認書（KY）作成AI", layout="wide")
 st.title("作業安全確認書（KY）作成AI")
+
+template_file = st.file_uploader("原紙Excel（.xlsx）をアップロード", type=["xlsx"])
 
 col1, col2, col3 = st.columns([2, 1.2, 1.2])
 with col1:
@@ -161,7 +159,9 @@ work_detail = st.text_area(
 )
 
 if st.button("KY作成・Excel出力", type="primary"):
-    if not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
+    if template_file is None:
+        st.error("原紙Excel（.xlsx）をアップロードしてください。")
+    elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
         st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
     else:
         result = generate_ky_sheet(work_name.strip(), work_detail.strip())
@@ -184,6 +184,7 @@ if st.button("KY作成・Excel出力", type="primary"):
         )
 
         xlsx_bytes = render_excel(
+            template_bytes=template_file.getvalue(),
             work_name=work_name.strip(),
             work_date=work_date.strip(),
             work_time_range=work_time_range.strip(),
