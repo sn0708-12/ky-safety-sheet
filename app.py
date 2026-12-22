@@ -62,6 +62,10 @@ RISK_CELLS: dict[RiskCode, str] = {
 HAZARD_TABLE_TEXT = "\n".join(f"- {k}: {v}" for k, v in HAZARD_LABELS.items())
 RISK_TABLE_TEXT = "\n".join(f"- {k}: {v}" for k, v in RISK_LABELS.items())
 
+FATAL_CONTEXT_PATTERN = re.compile(
+    r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|墜落|転落.*2m|吊り荷|玉掛け|クレーン|重機|酸欠|硫化水素|爆発|粉塵爆発|死亡)"
+)
+
 class KytItem(BaseModel):
     thought_process: str = Field(description="工程の危険源とリスク選定の根拠（該当コードの定義と照合）")
     work_step_and_crew: str = Field(description="作業手順・作業内容（入力にある操作スイッチ・担当者のみ記載し、作業員A/B等の架空名は禁止）")
@@ -90,9 +94,15 @@ SYSTEM_INSTRUCTION = f"""
    - 油圧装置の記載がないのに ⑩ を選ばないこと。
    - 電動工具・ドリル・カッター等の刃物/回転部がある場合は ⑥ や ③ を検討し、無関係なコードは外すこと。
    - 配線・通電・照明結線がある場合は ④ と D を検討すること。
-2. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
-3. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
-4. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
+2. リスク O（破損・故障・生産阻害）は「設備・機器・既設配線・ラインに対する破損や故障、誤操作・誤配線による停止・生産阻害」を意味する。
+   - 誤遮断・誤配線・短絡・既設ライン干渉など、設備影響が想定される工程で O を選ぶこと。
+   - 人的ケガだけの文脈で安易に O を付けないこと。
+3. リスク H（死亡）は極めて危険な作業のみに限定すること。
+   - 高圧/特高の活電作業、2m超の墜落・転落、酸欠・有毒ガス、爆発、重機・吊り荷との接触など、致命傷が現実的に想定される場合のみ選ぶこと。
+   - 通常の低圧照明工事・脚立作業・配線作業では原則選ばず、必要なら I（重症）や D（感電）、A/C を使うこと。
+4. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
+5. countermeasure_short はその工程のリスクに対する対策を一言で端的に書くこと。
+6. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
 """
 
 def normalize_time_range(raw: str) -> str:
@@ -132,6 +142,22 @@ def require_password() -> None:
 
     st.stop()
 
+def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) -> KySheetOutput:
+    combined_text = f"{work_name}\n{work_detail}"
+    allow_fatal = bool(FATAL_CONTEXT_PATTERN.search(combined_text))
+    if allow_fatal:
+        return output
+
+    sanitized_items: list[KytItem] = []
+    for item in output.kyt_items:
+        step_has_fatal = bool(FATAL_CONTEXT_PATTERN.search(item.work_step_and_crew))
+        filtered_risks = [k for k in item.risks if k != "H" or step_has_fatal]
+        if not filtered_risks:
+            filtered_risks = ["I"] if "D" in item.risks or "A" in item.risks or "C" in item.risks else ["U"]
+        sanitized_items.append(item.model_copy(update={"risks": filtered_risks}))
+
+    return output.model_copy(update={"kyt_items": sanitized_items})
+
 def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
     api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
     client = genai.Client(api_key=api_key)
@@ -146,7 +172,8 @@ def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
             temperature=0.0,
         ),
     )
-    return KySheetOutput.model_validate_json(resp.text)
+    parsed = KySheetOutput.model_validate_json(resp.text)
+    return sanitize_ky_output(parsed, work_name, work_detail)
 
 def render_excel(
     template_bytes: bytes,
