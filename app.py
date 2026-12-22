@@ -66,10 +66,6 @@ FATAL_CONTEXT_PATTERN = re.compile(
     r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|墜落|転落.*2m|吊り荷|玉掛け|クレーン|重機|酸欠|硫化水素|爆発|粉塵爆発|死亡)"
 )
 
-HIGH_VOLTAGE_SHOCK_PATTERN = re.compile(
-    r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|受電設備|キュービクル)"
-)
-
 SEVERE_INJURY_I_PATTERN = re.compile(
     r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|墜落|転落|足場|高所作業車|吊り荷|玉掛け|クレーン|重機|切断|骨折|失明|重症)"
 )
@@ -109,11 +105,11 @@ SYSTEM_INSTRUCTION = f"""
    - 薬品・薬液の記載がないのに ⑧ を選ばないこと。
    - 油圧装置の記載がないのに ⑩ を選ばないこと。
    - 電動工具・ドリル・カッター等の刃物/回転部がある場合は ③ や ⑥ を検討し、無関係なコードは外すこと。
-   - 配線・通電・照明結線がある場合は ④ を検討し、D（感電）は高圧・特高・活線など重大な感電リスクがある場合を優先すること。
+   - 配線・結線・ブレーカ投入・復電・照明結線がある場合は ④ と D（感電）を優先して選ぶこと。
 3. リスク O（破損・故障・生産阻害）は「既存設備・既設配線・稼働中ラインに直接加工・割り込み・切替を行い、故障や停止させる恐れがあるとき」のみ選ぶこと。
    - 空きブレーカからの分岐配線、新規照明の増設、単なる結線・復電・点灯確認では原則選ばないこと。
 4. リスク I（重症・骨折・失明等）は重大な後遺障害や骨折・失明が現実的に想定される作業のみに限定すること。
-   - 通常の低圧照明工事・脚立作業・配線結線では原則選ばず、A/C、F/G などを使うこと。
+   - 通常の低圧照明工事・脚立作業・配線結線では原則選ばず、A/C、F/G、D などを使うこと。
 5. リスク H（死亡）は極めて危険な作業のみに限定すること。
    - 高圧/特高の活電作業、2m超の墜落・転落、酸欠・有毒ガス、爆発、重機・吊り荷との接触など、致命傷が現実的に想定される場合のみ選ぶこと。
 6. work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力にない「作業員A」「作業員B」「電気主任」等の仮名・役割は絶対に追加しないこと。
@@ -161,7 +157,6 @@ def require_password() -> None:
 def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) -> KySheetOutput:
     combined_text = f"{work_name}\n{work_detail}"
     allow_fatal = bool(FATAL_CONTEXT_PATTERN.search(combined_text))
-    allow_hv_shock = bool(HIGH_VOLTAGE_SHOCK_PATTERN.search(combined_text))
     allow_severe_i = bool(SEVERE_INJURY_I_PATTERN.search(combined_text))
     allow_asset_o = bool(ASSET_DAMAGE_O_PATTERN.search(combined_text))
 
@@ -169,19 +164,17 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
     for item in output.kyt_items:
         step_text = item.work_step_and_crew
         step_has_fatal = allow_fatal or bool(FATAL_CONTEXT_PATTERN.search(step_text))
-        step_has_hv_shock = allow_hv_shock or bool(HIGH_VOLTAGE_SHOCK_PATTERN.search(step_text))
         step_has_severe_i = allow_severe_i or bool(SEVERE_INJURY_I_PATTERN.search(step_text))
         step_has_asset_o = allow_asset_o or bool(ASSET_DAMAGE_O_PATTERN.search(step_text))
 
         filtered_risks = [
             k for k in item.risks
             if (k != "H" or step_has_fatal)
-            and (k != "D" or step_has_hv_shock)
             and (k != "I" or step_has_severe_i)
             and (k != "O" or step_has_asset_o)
         ]
         if not filtered_risks:
-            fallback_candidates: list[RiskCode] = ["A", "C", "F", "G", "S"]
+            fallback_candidates: list[RiskCode] = ["D", "A", "C", "F", "G", "S"]
             picked = [k for k in fallback_candidates if k in item.risks]
             filtered_risks = picked[:1] if picked else ["U"]
         sanitized_items.append(item.model_copy(update={"risks": filtered_risks}))
