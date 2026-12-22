@@ -198,12 +198,38 @@ work_detail = st.text_area(
 if st.button("KY作成・Excel出力", type="primary"):
     if template_file is None:
         st.error("原紙Excel（.xlsx）をアップロードしてください。")
-elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
-
-
-
-    if template_file is None:
-        st.error("原紙Excel（.xlsx）をアップロードしてください。")
     elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
         st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
     else:
+        result = generate_ky_sheet(work_name.strip(), work_detail.strip())
+
+        st.subheader("本日の行動目標（KYT網羅）")
+        st.info(result.daily_goal)
+
+        st.subheader("作業前KYT（開始・終了時間は非出力）")
+        st.dataframe(
+            [
+                {
+                    "作業手順・作業内容・共同作業者": item.work_step_and_crew,
+                    "危険源": "、".join(HAZARD_LABELS[h] for h in item.hazards),
+                    "リスク": "、".join(RISK_LABELS[k] for k in item.risks),
+                    "リスク対策・対応": item.countermeasure_short,
+                }
+                for item in result.kyt_items
+            ],
+            use_container_width=True,
+        )
+
+        xlsx_bytes = render_excel(
+            template_bytes=template_file.getvalue(),
+            work_name=work_name.strip(),
+            work_date=work_date.strip(),
+            work_time_range=work_time_range.strip(),
+            output=result,
+        )
+        st.download_button(
+            label="作業安全確認書（.xlsx）をダウンロード",
+            data=xlsx_bytes,
+            file_name=f"作業安全確認書_{work_name.strip()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
