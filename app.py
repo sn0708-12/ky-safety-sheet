@@ -199,3 +199,11 @@ if st.button("KY作成・Excel出力", type="primary"):
     if template_file is None:
         st.error("原紙Excel（.xlsx）をアップロードしてください。")
 elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
+
+
+
+    if template_file is None:
+        st.error("原紙Excel（.xlsx）をアップロードしてください。")
+    elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
+        st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
+    else:
