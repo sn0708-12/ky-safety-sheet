@@ -61,7 +61,7 @@ RISK_CELLS: dict[RiskCode, str] = {
 
 class KytItem(BaseModel):
     thought_process: str = Field(description="工程の危険源とリスク選定の根拠")
-    work_step_and_crew: str = Field(description="工事概要から抽出した作業手順・作業内容・共同作業者（操作スイッチ等も明記）")
+    work_step_and_crew: str = Field(description="作業手順・作業内容（入力にある操作スイッチ・担当者のみ記載し、作業員A/B等の架空名は禁止）")
     hazards: list[HazardCode] = Field(min_length=1, description="①〜㉜から該当する危険源（複数可）")
     risks: list[RiskCode] = Field(min_length=1, description="A〜Uから該当するリスク（複数可）")
     countermeasure_short: str = Field(description="リスクに対する対策・対応を一言で（例：無電圧確認とLOTO徹底）")
@@ -72,9 +72,9 @@ class KySheetOutput(BaseModel):
 
 SYSTEM_INSTRUCTION = """
 あなたは電気制御・産業設備工事の安全管理AIです。
-入力された工事名称・作業内容・共同作業者から作業前KYT（最大10行）を網羅的に作成してください。
+入力された工事名称・作業内容から作業前KYT（最大10行）を網羅的に作成してください。
 制約:
-1. 各行の work_step_and_crew には工事概要から抽出した作業手順・作業内容・共同作業者を含めること。
+1. 各行の work_step_and_crew は作業手順・作業内容を簡潔に記述すること。入力に明記されていない「作業員A」「作業員B」「電気主任」などの仮名・役割は絶対に追加しないこと。
 2. hazards は ①〜㉜ の中から作業内容に合うものを複数選択すること。
 3. risks は A〜U の中から作業内容に合うものを複数選択すること。
 4. countermeasure_short はそのリスクに対する対策・対応を「一言で」（短く端的に）記述すること。
@@ -121,7 +121,7 @@ def require_password() -> None:
 def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
     api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
     client = genai.Client(api_key=api_key)
-    prompt = f"工事名称: {work_name}\n工事概要・作業内容・共同作業者:\n{work_detail}"
+    prompt = f"工事名称: {work_name}\n工事概要・作業内容:\n{work_detail}"
     resp = client.models.generate_content(
         model=MODEL_NAME,
         contents=prompt,
@@ -156,8 +156,8 @@ def render_excel(
         resolve_merged_cell(ws, f"A{r}").value = None
         resolve_merged_cell(ws, f"B{r}").value = None
         resolve_merged_cell(ws, f"C{r}").value = item.work_step_and_crew
-        resolve_merged_cell(ws, f"J{r}").value = "、".join(HAZARD_LABELS[h] for h in item.hazards)
-        resolve_merged_cell(ws, f"L{r}").value = "、".join(RISK_LABELS[k] for k in item.risks)
+        resolve_merged_cell(ws, f"J{r}").value = "、".join(item.hazards)
+        resolve_merged_cell(ws, f"L{r}").value = "、".join(item.risks)
         resolve_merged_cell(ws, f"N{r}").value = item.countermeasure_short
         used_hazards.update(item.hazards)
         used_risks.update(item.risks)
@@ -199,8 +199,8 @@ with col3:
     work_time_range = st.text_input("作業時間（必須）", placeholder="例：08:30 ～ 17:00")
 
 work_detail = st.text_area(
-    "工事概要・作業内容・共同作業者",
-    placeholder="例：A・Bの2名で三相200V主幹遮断器OFF・LOTO後、端子台増設と40×40アルミフレーム安全柵（M12アンカー打設）を実施。",
+    "工事概要・作業内容",
+    placeholder="例：三相200V主幹遮断器OFF・LOTO後、端子台増設と40×40アルミフレーム安全柵（M12アンカー打設）を実施。",
     height=130,
 )
 
@@ -219,9 +219,9 @@ if st.button("KY作成・Excel出力", type="primary"):
         st.dataframe(
             [
                 {
-                    "作業手順・作業内容・共同作業者": item.work_step_and_crew,
-                    "危険源": "、".join(HAZARD_LABELS[h] for h in item.hazards),
-                    "リスク": "、".join(RISK_LABELS[k] for k in item.risks),
+                    "作業手順・作業内容": item.work_step_and_crew,
+                    "危険源": "、".join(item.hazards),
+                    "リスク": "、".join(item.risks),
                     "リスク対策・対応": item.countermeasure_short,
                 }
                 for item in result.kyt_items
