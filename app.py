@@ -189,4 +189,130 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
     return output.model_copy(update={"kyt_items": sanitized_items})
 
 def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
-    api_key = os.
+    api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
+    client = genai.Client(api_key=api_key)
+    prompt = f"工事名称: {work_name}\n工事概要・作業内容:\n{work_detail}"
+    resp = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=KySheetOutput,
+            temperature=0.0,
+        ),
+    )
+    parsed = KySheetOutput.model_validate_json(resp.text)
+    return sanitize_ky_output(parsed, work_name, work_detail)
+
+def render_excel(
+    template_bytes: bytes,
+    work_name: str,
+    work_date: str,
+    work_time_range: str,
+    output: KySheetOutput,
+) -> bytes:
+    wb = openpyxl.load_workbook(io.BytesIO(template_bytes))
+    ws = wb.active
+
+    resolve_merged_cell(ws, "C4").value = work_name
+    resolve_merged_cell(ws, "B5").value = work_date.strip()
+    resolve_merged_cell(ws, "G5").value = normalize_time_range(work_time_range)
+
+    for idx in range(10):
+        r = 22 + idx
+        for col in ("A", "B", "C", "J", "L", "N"):
+            resolve_merged_cell(ws, f"{col}{r}").value = None
+
+    used_hazards: set[HazardCode] = set()
+    used_risks: set[RiskCode] = set()
+
+    for idx, item in enumerate(output.kyt_items[:10]):
+        r = 22 + idx
+        resolve_merged_cell(ws, f"C{r}").value = item.work_step_and_crew
+        resolve_merged_cell(ws, f"J{r}").value = "、".join(item.hazards)
+        resolve_merged_cell(ws, f"L{r}").value = "、".join(item.risks)
+        resolve_merged_cell(ws, f"N{r}").value = item.countermeasure_short
+        used_hazards.update(item.hazards)
+        used_risks.update(item.risks)
+
+    for h in used_hazards:
+        cell = resolve_merged_cell(ws, HAZARD_CELLS[h])
+        if isinstance(cell.value, str):
+            cell.value = cell.value.replace("□", "☑", 1)
+
+    for k in used_risks:
+        cell = resolve_merged_cell(ws, RISK_CELLS[k])
+        if isinstance(cell.value, str):
+            cell.value = cell.value.replace("□", "☑", 1)
+
+    resolve_merged_cell(ws, "D18").value = output.daily_goal
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf.getvalue()
+
+st.set_page_config(page_title="作業安全確認書（KY）作成AI", layout="wide")
+st.title("作業安全確認書（KY）作成AI")
+
+require_password()
+
+if st.button("ログアウト"):
+    st.session_state["authenticated"] = False
+    st.rerun()
+
+template_file = st.file_uploader("原紙Excel（.xlsx）をアップロード", type=["xlsx"])
+
+col1, col2, col3 = st.columns([2, 1.2, 1.2])
+with col1:
+    work_name = st.text_input("工事名称（必須）", placeholder="例：制御盤改造および安全柵アンカー固定工事")
+with col2:
+    work_date = st.text_input("作業日時（必須）", placeholder="例：2026年12月22日（火）")
+with col3:
+    work_time_range = st.text_input("作業時間（必須）", placeholder="例：08:30 ～ 17:00")
+
+work_detail = st.text_area(
+    "工事概要・作業内容",
+    placeholder="例：三相200V主幹遮断器OFF・LOTO後、端子台増設と40×40アルミフレーム安全柵（M12アンカー打設）を実施。",
+    height=130,
+)
+
+if st.button("KY作成・Excel出力", type="primary"):
+    if template_file is None:
+        st.error("原紙Excel（.xlsx）をアップロードしてください。")
+    elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
+        st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
+    else:
+        result = generate_ky_sheet(work_name.strip(), work_detail.strip())
+
+        st.subheader("本日の行動目標（KYT網羅）")
+        st.info(result.daily_goal)
+
+        st.subheader("作業前KYT（開始・終了時間は非出力）")
+        st.dataframe(
+            [
+                {
+                    "作業手順・作業内容": item.work_step_and_crew,
+                    "危険源": "、".join(item.hazards),
+                    "リスク": "、".join(item.risks),
+                    "リスク対策・対応": item.countermeasure_short,
+                }
+                for item in result.kyt_items
+            ],
+            width="stretch",
+        )
+
+        xlsx_bytes = render_excel(
+            template_bytes=template_file.getvalue(),
+            work_name=work_name.strip(),
+            work_date=work_date.strip(),
+            work_time_range=work_time_range.strip(),
+            output=result,
+        )
+        st.download_button(
+            label="作業安全確認書（.xlsx）をダウンロード",
+            data=xlsx_bytes,
+            file_name=f"作業安全確認書_{work_name.strip()}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
