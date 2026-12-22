@@ -66,6 +66,10 @@ FATAL_CONTEXT_PATTERN = re.compile(
     r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|墜落|転落.*2m|吊り荷|玉掛け|クレーン|重機|酸欠|硫化水素|爆発|粉塵爆発|死亡)"
 )
 
+ASSET_DAMAGE_O_PATTERN = re.compile(
+    r"(溶接|溶断|切削|追加工|穴あけ.*(筐体|盤|架台|配管)|母線|主幹|PLC|I/O|インターロック|系統切替|切替試験|トリップ|停止影響)"
+)
+
 class KytItem(BaseModel):
     thought_process: str = Field(description="工程の危険源とリスク選定の根拠（該当コードの定義と照合）")
     work_step_and_crew: str = Field(description="作業手順・作業内容（入力にある操作スイッチ・担当者のみ記載し、作業員A/B等の架空名は禁止）")
@@ -97,9 +101,8 @@ SYSTEM_INSTRUCTION = f"""
    - 油圧装置の記載がないのに ⑩ を選ばないこと。
    - 電動工具・ドリル・カッター等の刃物/回転部がある場合は ⑥ や ③ を検討し、無関係なコードは外すこと。
    - 配線・通電・照明結線がある場合は ④ と D を検討すること。
-3. リスク O（破損・故障・生産阻害）は「設備・機器・既設配線・ラインに対する破損や故障、誤操作・誤配線による停止・生産阻害」を意味する。
-   - 誤遮断・誤配線・短絡・既設ライン干渉など、設備影響が想定される工程で O を選ぶこと。
-   - 人的ケガだけの文脈で安易に O を付けないこと。
+3. リスク O（破損・故障・生産阻害）は「既存設備・既設配線・稼働中ラインに直接加工・割り込み・切替を行い、故障や停止させる恐れがあるとき」のみ選ぶこと。
+   - 空きブレーカからの分岐配線、新規照明の増設、単なる結線・復電・点灯確認では原則選ばないこと。
 4. リスク H（死亡）は極めて危険な作業のみに限定すること。
    - 高圧/特高の活電作業、2m超の墜落・転落、酸欠・有毒ガス、爆発、重機・吊り荷との接触など、致命傷が現実的に想定される場合のみ選ぶこと。
    - 通常の低圧照明工事・脚立作業・配線作業では原則選ばず、必要なら I（重症）や D（感電）、A/C を使うこと。
@@ -148,15 +151,23 @@ def require_password() -> None:
 def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) -> KySheetOutput:
     combined_text = f"{work_name}\n{work_detail}"
     allow_fatal = bool(FATAL_CONTEXT_PATTERN.search(combined_text))
-    if allow_fatal:
-        return output
+    allow_asset_o = bool(ASSET_DAMAGE_O_PATTERN.search(combined_text))
 
     sanitized_items: list[KytItem] = []
     for item in output.kyt_items:
-        step_has_fatal = bool(FATAL_CONTEXT_PATTERN.search(item.work_step_and_crew))
-        filtered_risks = [k for k in item.risks if k != "H" or step_has_fatal]
+        step_text = item.work_step_and_crew
+        step_has_fatal = allow_fatal or bool(FATAL_CONTEXT_PATTERN.search(step_text))
+        step_has_asset_o = allow_asset_o or bool(ASSET_DAMAGE_O_PATTERN.search(step_text))
+
+        filtered_risks = [
+            k for k in item.risks
+            if (k != "H" or step_has_fatal) and (k != "O" or step_has_asset_o)
+        ]
         if not filtered_risks:
-            filtered_risks = ["I"] if "D" in item.risks or "A" in item.risks or "C" in item.risks else ["U"]
+            if "D" in item.risks or "A" in item.risks or "C" in item.risks:
+                filtered_risks = ["I"] if "H" in item.risks else [item.risks[0]]
+            else:
+                filtered_risks = ["U"]
         sanitized_items.append(item.model_copy(update={"risks": filtered_risks}))
 
     return output.model_copy(update={"kyt_items": sanitized_items})
