@@ -359,6 +359,7 @@ require_password()
 
 if st.button("ログアウト"):
     st.session_state["authenticated"] = False
+    st.session_state.pop("ky_bundle", None)
     st.rerun()
 
 template_file = st.file_uploader("原紙Excel（.xlsx）をアップロード", type=["xlsx"])
@@ -377,46 +378,61 @@ work_detail = st.text_area(
     height=130,
 )
 
+if "ky_bundle" not in st.session_state:
+    st.session_state["ky_bundle"] = None
+
 if st.button("KY作成・Excel出力", type="primary"):
     if template_file is None:
         st.error("原紙Excel（.xlsx）をアップロードしてください。")
     elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
         st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
     else:
-        result, audit_issues = generate_ky_sheet(work_name.strip(), work_detail.strip())
-
-        st.subheader("本日の行動目標（KYT網羅）")
-        st.info(result.daily_goal)
-
-        if audit_issues:
-            st.subheader("自己監査の指摘ログ")
-            st.write("\n".join(f"- {msg}" for msg in audit_issues))
-
-        st.subheader("作業前KYT（開始・終了時間は非出力）")
-        st.dataframe(
-            [
-                {
-                    "重要度": item.importance,
-                    "作業手順・作業内容": item.work_step_and_crew,
-                    "危険源": "、".join(item.hazards),
-                    "リスク": "、".join(item.risks),
-                    "リスク対策・対応": item.countermeasure_short,
-                }
-                for item in result.kyt_items
-            ],
-            width="stretch",
-        )
-
+        clean_name = work_name.strip()
+        result, audit_issues = generate_ky_sheet(clean_name, work_detail.strip())
         xlsx_bytes = render_excel(
             template_bytes=template_file.getvalue(),
-            work_name=work_name.strip(),
+            work_name=clean_name,
             work_date=work_date.strip(),
             work_time_range=work_time_range.strip(),
             output=result,
         )
-        st.download_button(
-            label="作業安全確認書（.xlsx）をダウンロード",
-            data=xlsx_bytes,
-            file_name=f"作業安全確認書_{work_name.strip()}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        st.session_state["ky_bundle"] = {
+            "result": result,
+            "audit_issues": audit_issues,
+            "xlsx_bytes": xlsx_bytes,
+            "filename": f"作業安全確認書_{clean_name}.xlsx",
+        }
+
+bundle = st.session_state.get("ky_bundle")
+if bundle is not None:
+    result: KySheetOutput = bundle["result"]
+    audit_issues: list[str] = bundle["audit_issues"]
+
+    st.subheader("本日の行動目標（KYT網羅）")
+    st.info(result.daily_goal)
+
+    if audit_issues:
+        st.subheader("自己監査の指摘ログ")
+        st.write("\n".join(f"- {msg}" for msg in audit_issues))
+
+    st.subheader("作業前KYT（開始・終了時間は非出力）")
+    st.dataframe(
+        [
+            {
+                "重要度": item.importance,
+                "作業手順・作業内容": item.work_step_and_crew,
+                "危険源": "、".join(item.hazards),
+                "リスク": "、".join(item.risks),
+                "リスク対策・対応": item.countermeasure_short,
+            }
+            for item in result.kyt_items
+        ],
+        width="stretch",
+    )
+
+    st.download_button(
+        label="作業安全確認書（.xlsx）をダウンロード",
+        data=bundle["xlsx_bytes"],
+        file_name=bundle["filename"],
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
