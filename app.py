@@ -123,6 +123,7 @@ SYSTEM_INSTRUCTION = f"""
 1. 基本は1工程1行とし、架空の作業員名・役割は禁止。
 2. 文字数上限を厳守（工程:{MAX_STEP_CHARS}字、対策:{MAX_COUNTERMEASURE_CHARS}字、目標:{MAX_GOAL_CHARS}字）。
 3. 工程と対策に整合した危険源・リスクを選ぶこと。
+4. 入力に明示されていない管理措置名（施錠管理・LOTO・札掛け等）を工程名へ勝手に追加しない。必要な場合は対策欄に収める。
 """
 
 AUDIT_SYSTEM_INSTRUCTION = f"""
