@@ -64,31 +64,6 @@ RISK_CELLS: dict[RiskCode, str] = {
 HAZARD_TABLE_TEXT = "\n".join(f"- {k}: {v}" for k, v in HAZARD_LABELS.items())
 RISK_TABLE_TEXT = "\n".join(f"- {k}: {v}" for k, v in RISK_LABELS.items())
 
-FATAL_CONTEXT_PATTERN = re.compile(
-    r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|墜落|転落.*2m|吊り荷|玉掛け|クレーン|重機|酸欠|硫化水素|爆発|粉塵爆発|死亡)"
-)
-SEVERE_INJURY_I_PATTERN = re.compile(
-    r"(高圧|特高|6600V|6\.6kV|22kV|66kV|活線|墜落|転落|足場|高所作業車|吊り荷|玉掛け|クレーン|重機|切断|骨折|失明|重症)"
-)
-ASSET_DAMAGE_O_PATTERN = re.compile(
-    r"(溶接|溶断|切削|追加工|穴あけ.*(筐体|盤|架台|配管)|母線|主幹|PLC|I/O|インターロック|系統切替|切替試験|トリップ|停止影響)"
-)
-HEAVY_LOAD_7_PATTERN = re.compile(
-    r"(20\s*kg|25\s*kg|30\s*kg|重量物|大型照明|大型投光器|高天井照明)"
-)
-CONTACT_R_PATTERN = re.compile(
-    r"(車両|フォークリフト|重機|台車|搬送車|通行|第三者|第３者|接触|干渉)"
-)
-FALL_FLY_C_PATTERN = re.compile(
-    r"(高所|脚立|上下作業|吊り荷|玉掛け|クレーン|落下|墜落|飛来|天井|照明|撤去|解体|アンカー|打抜|飛散)"
-)
-SOIL_DAMAGE_S_PATTERN = re.compile(
-    r"(汚損|汚れ|粉塵|切り粉|切粉|油|塗料|塗装|水滴|漏水|サビ|錆|変色|養生|拭き)"
-)
-PRODUCT_QUALITY_Q_PATTERN = re.compile(
-    r"(製品品質|品質阻害|ロット|不良品|歩留|検査工程|出荷|コンタミ|異物混入)"
-)
-
 IMPORTANCE_SCORE: dict[str, int] = {
     "high": 200,
     "medium": 100,
@@ -108,54 +83,64 @@ MAX_EXCEL_ROWS = 10
 
 
 class KytItem(BaseModel):
-    thought_process: str = Field(description="工程の危険源とリスク選定の根拠（該当コードの定義と照合）")
-    importance: ImportanceLevel = Field(description="工程の重要度（主工程=high、通常=medium、付帯=low）")
+    thought_process: str = Field(description="工程の危険源とリスク選定の根拠")
+    importance: ImportanceLevel = Field(description="工程の重要度（high / medium / low）")
     work_step_and_crew: str = Field(description=f"作業手順・作業内容（基本1工程1行、{MAX_STEP_CHARS}文字以内。架空名は禁止）")
-    hazards: list[HazardCode] = Field(min_length=1, description="工程に実際に該当する危険源コードのみ")
-    risks: list[RiskCode] = Field(min_length=1, description="工程に実際に該当するリスクコードのみ")
-    countermeasure_short: str = Field(description=f"リスクに対する対策・対応（{MAX_COUNTERMEASURE_CHARS}文字以内で端的に）")
+    hazards: list[HazardCode] = Field(min_length=1, description="危険源コード")
+    risks: list[RiskCode] = Field(min_length=1, description="リスクコード")
+    countermeasure_short: str = Field(description=f"リスクに対する対策・対応（{MAX_COUNTERMEASURE_CHARS}文字以内）")
 
 
 class KySheetOutput(BaseModel):
-    kyt_items: list[KytItem] = Field(min_length=3, max_length=MAX_EXCEL_ROWS, description="作業前KYTを網羅した工程一覧（3〜10行）")
-    daily_goal: str = Field(description=f"kyt_items全体を網羅した本日の行動目標（{MAX_GOAL_CHARS}文字以内）")
+    kyt_items: list[KytItem] = Field(min_length=3, max_length=MAX_EXCEL_ROWS)
+    daily_goal: str = Field(description=f"本日の行動目標（{MAX_GOAL_CHARS}文字以内）")
+
+
+class AuditedRow(BaseModel):
+    row_index: int = Field(description="0始まりの工程インデックス")
+    issues: list[str] = Field(default_factory=list, description="検出した矛盾・不自然さ・過剰/不足の指摘")
+    hazards: list[HazardCode] = Field(min_length=1, description="監査後の危険源コード")
+    risks: list[RiskCode] = Field(min_length=1, description="監査後のリスクコード")
+    countermeasure_short: str = Field(description=f"監査後の対策（{MAX_COUNTERMEASURE_CHARS}文字以内）")
+
+
+class AuditOutput(BaseModel):
+    rows: list[AuditedRow]
+    daily_goal: str = Field(description=f"監査後の行動目標（{MAX_GOAL_CHARS}文字以内）")
 
 
 SYSTEM_INSTRUCTION = f"""
 あなたは電気制御・産業設備工事の安全管理AIです。
-入力された工事名称・作業内容から作業前KYT（3〜10行、通常3〜6行）を網羅的かつ厳密に作成してください。
+入力された工事名称・作業内容から作業前KYT（3〜10行、通常3〜6行）を作成してください。
 
-【危険源コード定義（必ずこの対応表に従うこと）】
+【危険源コード定義】
 {HAZARD_TABLE_TEXT}
 
-【リスクコード定義（必ずこの対応表に従うこと）】
+【リスクコード定義】
 {RISK_TABLE_TEXT}
 
-厳格な制約:
-1. 基本は1工程1行とし、異なる作業を「および」「ならびに」「と」で1行にまとめないこと。
-   - 屋外照明・壁掛け・アンカー・ビス止め等の工事では、ドリル穴あけ・器具固定の工程を必ず独立させること。
-   - 1行に収める例外は、同一機器の結線と直後の復電・点灯確認など、危険源が変わらない一連の作業のみに限定すること。
-   - 復電・点灯確認を行う場合は、端子カバー確認・声かけ・指差確認を優先すること。切粉清掃の記載だけで ㉑（5S不足）を安易に付けないこと。
-2. 重要度（importance）は「基本は medium、感電・墜落・挟まれ・設備停止/破損に直結する主工程は high、搬入・養生・片付け・軽微な仕上げは low」とし、行が増える場合は重要度の高い工程を選別して最大{MAX_EXCEL_ROWS}行（推奨3〜6行）に収めること。
-3. 文字数上限を厳守すること。
-   - work_step_and_crew: {MAX_STEP_CHARS}文字以内
-   - countermeasure_short: {MAX_COUNTERMEASURE_CHARS}文字以内
-   - daily_goal: {MAX_GOAL_CHARS}文字以内
-4. 危険源の目安（現場感覚を優先）:
-   - ⑦（重量物・20kg以上）: 数値・大型照明・重量物記載がある場合のみ。通常LED照明では選ばない。
-   - ⑫（突起物）: 設備側の固定突起物（H鋼・架台・ボルト突出等）を優先。ドリル本体だけでは選ばない。
-   - ㉒（狭所）: 人の体が入る狭隘空間を優先。
-   - ㉕（確認不足）: 誤通電・非常停止解除・LOTO不備など重大事故に直結する確認不足を優先。
-   - 配線・結線・ブレーカ投入・復電がある場合は ④ と D（感電）を優先すること。
-5. リスクの目安:
-   - C（墜落・落下・飛来）: 人への工具・部材・破片の落下・飛来が現実的に想定される場面のみ。
-   - S（汚損・破損）: 粉塵・切り粉・油・塗料・水などの付着・汚れ起因のみ。
-   - O（破損・故障・生産阻害）: 既存設備・稼働ラインへの直接加工・割り込み・切替で故障や停止が起きる恐れがあるときのみ。
-   - I（重症）・H（死亡）: 重大な後遺障害や致命傷が現実的に想定される作業のみ。
-   - Q（品質阻害）: 製品・ロット・検査工程への影響が想定される場合のみ。一般的な設備工事や接点接続では原則選ばない。
-   - R（接触）: 車両・フォークリフト・重機・台車・通行者などとの接触想定時限定。
-6. work_step_and_crew は簡潔に記述し、入力にない架空名・役割（「作業員A」「作業員B」「電気主任」等）は禁止すること。
-7. daily_goal は kyt_items の全工程の重要リスクと対策を網羅した本日の行動目標・安全宣言とすること。
+制約:
+1. 基本は1工程1行とし、架空の作業員名・役割は禁止。
+2. 文字数上限を厳守（工程:{MAX_STEP_CHARS}字、対策:{MAX_COUNTERMEASURE_CHARS}字、目標:{MAX_GOAL_CHARS}字）。
+3. 工程と対策に整合した危険源・リスクを選ぶこと。
+"""
+
+AUDIT_SYSTEM_INSTRUCTION = f"""
+あなたは厳格なKYT監査官です。
+下書きの作業前KYTを批判的にレビューし、矛盾や不自然なコード選択を指摘したうえで修正案を出してください。
+
+【危険源コード定義】
+{HAZARD_TABLE_TEXT}
+
+【リスクコード定義】
+{RISK_TABLE_TEXT}
+
+監査チェック項目（ここに条件を追記して育てる）:
+1. `U`（その他）・`㉜`（その他）への逃げは、具体的なコードで説明できないか再検討すること。
+2. `㉘`（製品）は、対象が製品・出荷品・ロットの文脈にないのに付いていないか確認すること。
+3. 対策欄（保護めがね、切粉養生、検電、LOTO、足場等）と `hazards` / `risks` の因果関係が矛盾していないか確認すること。
+4. 根拠のない重大リスク（`H`/`I`/`O`/`Q`）や重量物（`⑦`）の過大付与がないか確認すること。
+5. まず `issues` に具体的な指摘を書き、その指摘を反映して `hazards` / `risks` / `countermeasure_short` / `daily_goal` を修正すること。
 """
 
 
@@ -221,74 +206,12 @@ def select_priority_items(items: list[KytItem], limit: int = MAX_EXCEL_ROWS) -> 
     return [items[idx] for idx in kept_indices]
 
 
-def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) -> KySheetOutput:
-    combined_text = f"{work_name}\n{work_detail}"
-    allow_fatal = bool(FATAL_CONTEXT_PATTERN.search(combined_text))
-    allow_severe_i = bool(SEVERE_INJURY_I_PATTERN.search(combined_text))
-    allow_asset_o = bool(ASSET_DAMAGE_O_PATTERN.search(combined_text))
-    allow_heavy_7 = bool(HEAVY_LOAD_7_PATTERN.search(combined_text))
-    allow_contact_r = bool(CONTACT_R_PATTERN.search(combined_text))
-    allow_fall_fly_c = bool(FALL_FLY_C_PATTERN.search(combined_text))
-    allow_soil_s = bool(SOIL_DAMAGE_S_PATTERN.search(combined_text))
-    allow_quality_q = bool(PRODUCT_QUALITY_Q_PATTERN.search(combined_text))
-
-    sanitized_items: list[KytItem] = []
-    for item in output.kyt_items:
-        step_text = truncate_text(item.work_step_and_crew, MAX_STEP_CHARS)
-        countermeasure = truncate_text(item.countermeasure_short, MAX_COUNTERMEASURE_CHARS)
-
-        step_has_fatal = allow_fatal or bool(FATAL_CONTEXT_PATTERN.search(step_text))
-        step_has_severe_i = allow_severe_i or bool(SEVERE_INJURY_I_PATTERN.search(step_text))
-        step_has_asset_o = allow_asset_o or bool(ASSET_DAMAGE_O_PATTERN.search(step_text))
-        step_has_heavy_7 = allow_heavy_7 or bool(HEAVY_LOAD_7_PATTERN.search(step_text))
-        step_has_contact_r = allow_contact_r or bool(CONTACT_R_PATTERN.search(step_text))
-        step_has_fall_fly_c = allow_fall_fly_c or bool(FALL_FLY_C_PATTERN.search(step_text))
-        step_has_soil_s = allow_soil_s or bool(SOIL_DAMAGE_S_PATTERN.search(step_text))
-        step_has_quality_q = allow_quality_q or bool(PRODUCT_QUALITY_Q_PATTERN.search(step_text))
-
-        filtered_hazards = [
-            h for h in item.hazards
-            if (h != "⑦" or step_has_heavy_7)
-        ]
-        if not filtered_hazards:
-            fallback_hazards: list[HazardCode] = ["④", "②", "③", "⑥", "㉕"]
-            picked_h = [h for h in fallback_hazards if h in item.hazards]
-            filtered_hazards = picked_h[:1] if picked_h else ["㉜"]
-
-        filtered_risks = [
-            k for k in item.risks
-            if (k != "H" or step_has_fatal)
-            and (k != "I" or step_has_severe_i)
-            and (k != "O" or step_has_asset_o)
-            and (k != "R" or step_has_contact_r)
-            and (k != "Q" or step_has_quality_q)
-            and (k != "C" or step_has_fall_fly_c)
-            and (k != "S" or step_has_soil_s)
-        ]
-        if not filtered_risks:
-            fallback_candidates: list[RiskCode] = ["D", "F", "G", "A"]
-            picked = [k for k in fallback_candidates if k in item.risks]
-            filtered_risks = picked[:1] if picked else ["A"]
-
-        sanitized_items.append(
-            item.model_copy(
-                update={
-                    "work_step_and_crew": step_text,
-                    "countermeasure_short": countermeasure,
-                    "hazards": filtered_hazards,
-                    "risks": filtered_risks,
-                }
-            )
-        )
-
-    selected_items = select_priority_items(sanitized_items, limit=MAX_EXCEL_ROWS)
-    trimmed_goal = truncate_text(output.daily_goal, MAX_GOAL_CHARS)
-    return output.model_copy(update={"kyt_items": selected_items, "daily_goal": trimmed_goal})
-
-
-def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
+def get_gemini_client() -> genai.Client:
     api_key = os.environ.get("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
-    client = genai.Client(api_key=api_key)
+    return genai.Client(api_key=api_key)
+
+
+def generate_draft_ky_sheet(client: genai.Client, work_name: str, work_detail: str) -> KySheetOutput:
     prompt = f"工事名称: {work_name}\n工事概要・作業内容:\n{work_detail}"
     resp = client.models.generate_content(
         model=MODEL_NAME,
@@ -300,8 +223,81 @@ def generate_ky_sheet(work_name: str, work_detail: str) -> KySheetOutput:
             temperature=0.0,
         ),
     )
-    parsed = KySheetOutput.model_validate_json(resp.text)
-    return sanitize_ky_output(parsed, work_name, work_detail)
+    return KySheetOutput.model_validate_json(resp.text)
+
+
+def audit_ky_sheet(
+    client: genai.Client,
+    work_name: str,
+    work_detail: str,
+    draft: KySheetOutput,
+) -> tuple[KySheetOutput, list[str]]:
+    draft_lines = []
+    for i, item in enumerate(draft.kyt_items):
+        draft_lines.append(
+            f"[{i}] 工程={item.work_step_and_crew} | 重要度={item.importance} | "
+            f"危険源={','.join(item.hazards)} | リスク={','.join(item.risks)} | "
+            f"対策={item.countermeasure_short}"
+        )
+
+    audit_prompt = (
+        f"工事名称: {work_name}\n"
+        f"工事概要: {work_detail}\n"
+        f"現在の行動目標: {draft.daily_goal}\n"
+        "下書き工程一覧:\n" + "\n".join(draft_lines)
+    )
+    resp = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=audit_prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=AUDIT_SYSTEM_INSTRUCTION,
+            response_mime_type="application/json",
+            response_schema=AuditOutput,
+            temperature=0.0,
+        ),
+    )
+    audited = AuditOutput.model_validate_json(resp.text)
+    audit_map = {row.row_index: row for row in audited.rows}
+
+    merged_items: list[KytItem] = []
+    collected_issues: list[str] = []
+
+    for i, item in enumerate(draft.kyt_items):
+        row = audit_map.get(i)
+        if row is None:
+            merged_items.append(
+                item.model_copy(
+                    update={
+                        "work_step_and_crew": truncate_text(item.work_step_and_crew, MAX_STEP_CHARS),
+                        "countermeasure_short": truncate_text(item.countermeasure_short, MAX_COUNTERMEASURE_CHARS),
+                    }
+                )
+            )
+            continue
+
+        for issue in row.issues:
+            collected_issues.append(f"行{i + 1}: {issue}")
+
+        merged_items.append(
+            item.model_copy(
+                update={
+                    "work_step_and_crew": truncate_text(item.work_step_and_crew, MAX_STEP_CHARS),
+                    "hazards": row.hazards,
+                    "risks": row.risks,
+                    "countermeasure_short": truncate_text(row.countermeasure_short, MAX_COUNTERMEASURE_CHARS),
+                }
+            )
+        )
+
+    selected_items = select_priority_items(merged_items, limit=MAX_EXCEL_ROWS)
+    final_goal = truncate_text(audited.daily_goal or draft.daily_goal, MAX_GOAL_CHARS)
+    return KySheetOutput(kyt_items=selected_items, daily_goal=final_goal), collected_issues
+
+
+def generate_ky_sheet(work_name: str, work_detail: str) -> tuple[KySheetOutput, list[str]]:
+    client = get_gemini_client()
+    draft = generate_draft_ky_sheet(client, work_name, work_detail)
+    return audit_ky_sheet(client, work_name, work_detail, draft)
 
 
 def render_excel(
@@ -384,10 +380,14 @@ if st.button("KY作成・Excel出力", type="primary"):
     elif not (work_name.strip() and work_date.strip() and work_time_range.strip() and work_detail.strip()):
         st.error("工事名称・作業日時・作業時間・工事概要を入力してください。")
     else:
-        result = generate_ky_sheet(work_name.strip(), work_detail.strip())
+        result, audit_issues = generate_ky_sheet(work_name.strip(), work_detail.strip())
 
         st.subheader("本日の行動目標（KYT網羅）")
         st.info(result.daily_goal)
+
+        if audit_issues:
+            st.subheader("自己監査の指摘ログ")
+            st.write("\n".join(f"- {msg}" for msg in audit_issues))
 
         st.subheader("作業前KYT（開始・終了時間は非出力）")
         st.dataframe(
