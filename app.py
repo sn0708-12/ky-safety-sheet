@@ -79,6 +79,12 @@ HEAVY_LOAD_7_PATTERN = re.compile(
 CONTACT_R_PATTERN = re.compile(
     r"(車両|フォークリフト|重機|台車|搬送車|通行|第三者|第３者|接触|干渉)"
 )
+FALL_FLY_C_PATTERN = re.compile(
+    r"(高所|脚立|上下作業|吊り荷|玉掛け|クレーン|落下|墜落|飛来|天井|照明|撤去|解体|アンカー|打抜|飛散)"
+)
+SOIL_DAMAGE_S_PATTERN = re.compile(
+    r"(汚損|汚れ|粉塵|切り粉|切粉|油|塗料|塗装|水滴|漏水|サビ|錆|変色|養生|拭き)"
+)
 PRODUCT_QUALITY_Q_PATTERN = re.compile(
     r"(製品品質|品質阻害|ロット|不良品|歩留|検査工程|出荷|コンタミ|異物混入)"
 )
@@ -142,8 +148,8 @@ SYSTEM_INSTRUCTION = f"""
    - ㉕（確認不足）: 誤通電・非常停止解除・LOTO不備など重大事故に直結する確認不足を優先。
    - 配線・結線・ブレーカ投入・復電がある場合は ④ と D（感電）を優先すること。
 5. リスクの目安:
-   - C（墜落・落下・飛来）: 人への工具・部材・破片の落下・飛来が想定される場面を優先。
-   - S（汚損・破損）: 粉塵・切り粉・油・塗料・水などの付着・汚れ起因を優先。
+   - C（墜落・落下・飛来）: 人への工具・部材・破片の落下・飛来が現実的に想定される場面のみ。
+   - S（汚損・破損）: 粉塵・切り粉・油・塗料・水などの付着・汚れ起因のみ。
    - O（破損・故障・生産阻害）: 既存設備・稼働ラインへの直接加工・割り込み・切替で故障や停止が起きる恐れがあるときのみ。
    - I（重症）・H（死亡）: 重大な後遺障害や致命傷が現実的に想定される作業のみ。
    - Q（品質阻害）: 製品・ロット・検査工程への影響が想定される場合のみ。一般的な設備工事や接点接続では原則選ばない。
@@ -222,6 +228,8 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
     allow_asset_o = bool(ASSET_DAMAGE_O_PATTERN.search(combined_text))
     allow_heavy_7 = bool(HEAVY_LOAD_7_PATTERN.search(combined_text))
     allow_contact_r = bool(CONTACT_R_PATTERN.search(combined_text))
+    allow_fall_fly_c = bool(FALL_FLY_C_PATTERN.search(combined_text))
+    allow_soil_s = bool(SOIL_DAMAGE_S_PATTERN.search(combined_text))
     allow_quality_q = bool(PRODUCT_QUALITY_Q_PATTERN.search(combined_text))
 
     sanitized_items: list[KytItem] = []
@@ -234,6 +242,8 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
         step_has_asset_o = allow_asset_o or bool(ASSET_DAMAGE_O_PATTERN.search(step_text))
         step_has_heavy_7 = allow_heavy_7 or bool(HEAVY_LOAD_7_PATTERN.search(step_text))
         step_has_contact_r = allow_contact_r or bool(CONTACT_R_PATTERN.search(step_text))
+        step_has_fall_fly_c = allow_fall_fly_c or bool(FALL_FLY_C_PATTERN.search(step_text))
+        step_has_soil_s = allow_soil_s or bool(SOIL_DAMAGE_S_PATTERN.search(step_text))
         step_has_quality_q = allow_quality_q or bool(PRODUCT_QUALITY_Q_PATTERN.search(step_text))
 
         filtered_hazards = [
@@ -252,11 +262,13 @@ def sanitize_ky_output(output: KySheetOutput, work_name: str, work_detail: str) 
             and (k != "O" or step_has_asset_o)
             and (k != "R" or step_has_contact_r)
             and (k != "Q" or step_has_quality_q)
+            and (k != "C" or step_has_fall_fly_c)
+            and (k != "S" or step_has_soil_s)
         ]
         if not filtered_risks:
-            fallback_candidates: list[RiskCode] = ["D", "F", "G", "A", "C", "S"]
+            fallback_candidates: list[RiskCode] = ["D", "F", "G", "A"]
             picked = [k for k in fallback_candidates if k in item.risks]
-            filtered_risks = picked[:1] if picked else ["U"]
+            filtered_risks = picked[:1] if picked else ["A"]
 
         sanitized_items.append(
             item.model_copy(
